@@ -44,7 +44,7 @@ const btn=(text,onclick,cls='')=>el('button',{textContent:text,onclick,class:cls
 const input=(placeholder,extra={})=>el('input',{placeholder,...extra});
 const errBox=()=>el('p',{class:'err'});
 function screen(...nodes){ closeModal(); app.replaceChildren(...nodes); }
-const roomId=code=>PREFIX+[...new TextEncoder().encode(code)].map(b=>b.toString(16).padStart(2,'0')).join('');
+const roomId=code=>PREFIX+[...new TextEncoder().encode(code.normalize('NFC').toLowerCase().replace(/\s/g,''))].map(b=>b.toString(16).padStart(2,'0')).join('');
 
 function reset(){
   session++;
@@ -56,7 +56,7 @@ function newPeer(id){
   p.on('disconnected',()=>{ if(!p.destroyed) setTimeout(()=>{ if(!p.destroyed&&p.disconnected) p.reconnect(); },1000); });
   return p;
 }
-document.addEventListener('visibilitychange',()=>{ if(!document.hidden&&peer&&!peer.destroyed&&peer.disconnected) peer.reconnect(); });
+document.addEventListener('visibilitychange',()=>{ if(document.hidden||!peer||peer.destroyed) return; if(isHost&&!peer.disconnected) peer.disconnect(); if(peer.disconnected) peer.reconnect(); });
 
 function copyLink(e){
   const url=location.href.split(/[?#]/)[0], b=e.target;
@@ -76,7 +76,7 @@ function home(){
 /* ---------- 방 만들기 ---------- */
 function createScreen(){
   reset();
-  const code=input('초대코드 (직접 정하기)',{maxLength:12});
+  const code=input('초대코드 (직접 정하기)',{maxLength:12,autocapitalize:'none',autocomplete:'off',spellcheck:false});
   const count=input('인원수 (2~12)',{type:'number',min:2,max:12,inputMode:'numeric'});
   const err=errBox();
   const make=btn('만들기',()=>{
@@ -114,7 +114,7 @@ function hostNickname(){
 /* ---------- 방장 처리 ---------- */
 const roomClosedToNew=()=>state.phase!=='lobby'||!state.players.some(p=>p.id==='host')||state.players.length>=state.max;
 function hostAccept(conn){
-  conn.on('open',()=>conn.send({type:'info',ok:!roomClosedToNew()}));
+  conn.on('open',()=>conn.send({type:'info',ok:!roomClosedToNew(),why:!state.players.some(p=>p.id==='host')?'방장이 아직 닉네임을 정하는 중이에요. 잠시 후 다시 눌러 주세요':state.phase!=='lobby'?'이미 시작한 방이라 들어갈 수 없어요':'방이 꽉 차서 들어갈 수 없어요'}));
   conn.on('data',m=>{
     if(!m||!state) return;
     const player=state.players.find(p=>p.id===conn.peer);
@@ -165,18 +165,18 @@ function doImpossible(id){
 /* ---------- 방 들어가기 ---------- */
 function joinScreen(){
   reset();
-  const code=input('초대코드',{maxLength:12});
+  const code=input('초대코드',{maxLength:12,autocapitalize:'none',autocomplete:'off',spellcheck:false});
   const err=errBox();
-  const fail=()=>{ reset(); go.disabled=false; err.textContent='들어갈 수 없어요 (방이 없거나 꽉 찼어요)'; };
+  const fail=why=>{ reset(); go.disabled=false; err.textContent=why; };
   const go=btn('확인',()=>{
     const c=code.value.trim();
     if(!c) return err.textContent='초대코드를 입력해 주세요';
     reset(); const s=session;
     go.disabled=true; err.textContent='방 찾는 중...';
     let entered=false, nickUI=null;
-    const timer=setTimeout(()=>{ if(s===session&&!entered) fail(); },15000);
+    const timer=setTimeout(()=>{ if(s===session&&!entered) fail('방에 연결이 안 돼요. 방장 화면을 켜 두고, 같은 와이파이에서 다시 해 보세요 (오류: 시간 초과)'); },20000);
     peer=newPeer();
-    peer.on('error',e=>{ if(s===session&&!entered&&e.type!=='disconnected'){ clearTimeout(timer); fail(); } });
+    peer.on('error',e=>{ if(s===session&&!entered&&e.type!=='disconnected'){ clearTimeout(timer); fail(e.type==='peer-unavailable'?'들어갈 수 없어요: 이 코드의 방이 없어요. 방장이 게임 화면을 켜 둔 상태인지 확인해 주세요':`연결에 실패했어요 (오류: ${e.type})`); } });
     peer.once('open',()=>{
       if(s!==session) return;
       hostConn=peer.connect(roomId(c),{reliable:true});
@@ -184,7 +184,7 @@ function joinScreen(){
         if(s!==session) return;
         if(m.type==='info'){
           clearTimeout(timer); entered=true;
-          if(!m.ok) return fail();
+          if(!m.ok) return fail(m.why);
           nicknameScreen((v,nerr,b)=>{ nickUI={nerr,b}; b.disabled=true; hostConn.send({type:'join',nick:v}); });
         } else if(m.type==='reject'){
           if(m.reason==='nick'&&nickUI){ nickUI.b.disabled=false; nickUI.nerr.textContent='이미 있는 닉네임이에요'; }
