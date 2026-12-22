@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>가능충케이크</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,sans-serif;background:#fff0f4;color:#4a2b35;min-height:100vh}
+main{max-width:420px;margin:0 auto;padding:20px 16px;display:flex;flex-direction:column;gap:12px;text-align:center}
+h1{font-size:30px;margin:24px 0 8px}
+input,button{font:inherit;font-size:17px;border-radius:14px;padding:14px;width:100%}
+input{border:2px solid #f2b8c6;background:#fff;color:#4a2b35}
+button{border:0;background:#e85d84;color:#fff;font-weight:700;cursor:pointer}
+button.sub{background:#fff;color:#e85d84;border:2px solid #e85d84}
+button:disabled{opacity:.4}
+.row{display:flex;gap:10px}
+.card{background:#fff;border-radius:18px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.err{color:#c4123f;font-weight:700;min-height:22px}
+svg{width:100%;height:auto}
+.skewer{cursor:pointer}
+.modal{position:fixed;inset:0;background:#fff0f4;overflow:auto;z-index:5}
+.modal .back{position:fixed;top:12px;left:12px;width:auto;padding:10px 14px}
+.modal main{padding-top:80px}
+.modal img{width:100%;max-height:60vh;object-fit:contain;border-radius:18px}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const app=document.getElementById('app');
+const PREFIX='gncake-';
+const MAX_SKEWERS=54;
+let peer=null, hostConn=null, conns=new Map(), state=null, me=null, isHost=false, session=0, formOpen=false;
+
+function el(tag,props={},...kids){
+  const e=document.createElement(tag);
+  for(const [k,v] of Object.entries(props)){ if(k.startsWith('on')) e[k]=v; else if(k==='class') e.className=v; else e[k]=v; }
+  e.append(...kids.filter(k=>k!==null&&k!==undefined));
+  return e;
+}
+const btn=(text,onclick,cls='')=>el('button',{textContent:text,onclick,class:cls,type:'button'});
+const input=(placeholder,extra={})=>el('input',{placeholder,...extra});
+const errBox=()=>el('p',{class:'err'});
+function screen(...nodes){ closeModal(); app.replaceChildren(...nodes); }
+const roomId=code=>PREFIX+[...new TextEncoder().encode(code)].map(b=>b.toString(16).padStart(2,'0')).join('');
+
+function reset(){
+  session++;
+  if(peer) peer.destroy();
+  peer=null; hostConn=null; conns=new Map(); state=null; me=null; isHost=false; formOpen=false;
+}
+function newPeer(id){
+  const p=id?new Peer(id):new Peer();
+  p.on('disconnected',()=>{ if(!p.destroyed) setTimeout(()=>{ if(!p.destroyed&&p.disconnected) p.reconnect(); },1000); });
+  return p;
+}
+document.addEventListener('visibilitychange',()=>{ if(!document.hidden&&peer&&!peer.destroyed&&peer.disconnected) peer.reconnect(); });
+
+function copyLink(e){
+  const url=location.href.split(/[?#]/)[0], b=e.target;
+  const done=()=>b.textContent='복사됐어요!';
+  if(navigator.clipboard) navigator.clipboard.writeText(url).then(done,()=>prompt('이 링크를 복사하세요',url));
+  else prompt('이 링크를 복사하세요',url);
+}
+
+function home(){
+  reset();
+  screen(el('h1',{textContent:'🎂 가능충케이크'}),
+    btn('방 만들기',createScreen),
+    btn('방 들어가기',joinScreen),
+    btn('🔗 게임 링크 복사',copyLink,'sub'));
+}
+
+/* ---------- 방 만들기 ---------- */
+function createScreen(){
+  reset();
+  const code=input('초대코드 (직접 정하기)',{maxLength:12});
+  const count=input('인원수 (2~12)',{type:'number',min:2,max:12,inputMode:'numeric'});
+  const err=errBox();
+  const make=btn('만들기',()=>{
+    const c=code.value.trim(), n=Number(count.value);
+    if(!c) return err.textContent='초대코드를 입력해 주세요';
+    if(!Number.isInteger(n)||n<2||n>12) return err.textContent='인원수는 2~12명으로 입력해 주세요';
+    reset(); const s=session;
+    make.disabled=true; err.textContent='방 만드는 중...';
+    peer=newPeer(roomId(c));
+    let opened=false;
+    peer.on('open',()=>{ if(s!==session||opened) return; opened=true; isHost=true; state={code:c,max:n,phase:'lobby',players:[],turn:0,entries:[]}; hostNickname(); });
+    peer.on('connection',conn=>{ if(s===session) hostAccept(conn); });
+    peer.on('error',e=>{ if(s!==session||opened) return; make.disabled=false; err.textContent=e.type==='unavailable-id'?'이미 있는 초대코드예요. 다른 코드를 써 주세요':'연결에 실패했어요. 다시 눌러 주세요'; });
+  });
+  screen(el('h1',{textContent:'방 만들기'}),code,count,err,make,btn('뒤로',home,'sub'));
+}
+function nicknameScreen(onEnter){
+  const nick=input('이 방에서 쓸 닉네임',{maxLength:10});
+  const err=errBox();
+  const go=btn('들어가기',()=>{
+    const v=nick.value.trim();
+    if(!v) return err.textContent='닉네임을 써 주세요';
+    onEnter(v,err,go);
+  });
+  screen(el('h1',{textContent:'닉네임 정하기'}),nick,err,go,btn('홈',home,'sub'));
+}
+function hostNickname(){
+  nicknameScreen(v=>{
+    me='host';
+    state.players.unshift({id:'host',nick:v,out:false});
+    broadcast();
+  });
+}
+
+/* ---------- 방장 처리 ---------- */
+const roomClosedToNew=()=>state.phase!=='lobby'||!state.players.some(p=>p.id==='host')||state.players.length>=state.max;
+function hostAccept(conn){
+  conn.on('open',()=>conn.send({type:'info',ok:!roomClosedToNew()}));
+  conn.on('data',m=>{
+    if(!m||!state) return;
+    const player=state.players.find(p=>p.id===conn.peer);
+    if(m.type==='join'&&!player){
+      const nick=String(m.nick||'').trim().slice(0,10);
+      if(roomClosedToNew()) return conn.send({type:'reject',reason:'full'});
+      if(!nick||state.players.some(p=>p.nick===nick)) return conn.send({type:'reject',reason:'nick'});
+      conns.set(conn.peer,conn);
+      state.players.push({id:conn.peer,nick,out:false});
+      broadcast();
+    } else if(player&&m.type==='possible') doPossible(conn.peer,m);
+    else if(player&&m.type==='impossible') doImpossible(conn.peer);
+  });
+  conn.on('close',()=>{
+    if(!state||!conns.has(conn.peer)) return;
+    conns.delete(conn.peer);
+    if(state.phase==='lobby') state.players=state.players.filter(p=>p.id!==conn.peer);
+    else {
+      const i=state.players.findIndex(p=>p.id===conn.peer);
+      if(i>=0){ state.players[i].out=true; if(state.phase==='play'&&i===state.turn) nextTurn(); else checkEnd(); }
+    }
+    broadcast();
+  });
+}
+function broadcast(){
+  for(const c of conns.values()) if(c.open) c.send({type:'state',state,you:c.peer});
+  render();
+}
+function checkEnd(){ if(state.players.every(p=>p.out)||state.entries.length>=MAX_SKEWERS) state.phase='end'; }
+function nextTurn(){
+  checkEnd();
+  if(state.phase==='end') return;
+  do state.turn=(state.turn+1)%state.players.length; while(state.players[state.turn].out);
+}
+const isTurn=id=>state.phase==='play'&&state.players[state.turn].id===id;
+function doPossible(id,m){
+  const name=String(m.name||'').trim().slice(0,20);
+  if(!isTurn(id)||!name||typeof m.photo!=='string'||!m.photo.startsWith('data:image/')) return;
+  state.entries.push({by:id,nick:state.players[state.turn].nick,name,photo:m.photo,r:Math.random()});
+  nextTurn(); broadcast();
+}
+function doImpossible(id){
+  if(!isTurn(id)) return;
+  state.players[state.turn].out=true;
+  nextTurn(); broadcast();
+}
+
+/* ---------- 방 들어가기 ---------- */
+function joinScreen(){
+  reset();
+  const code=input('초대코드',{maxLength:12});
+  const err=errBox();
+  const fail=()=>{ reset(); go.disabled=false; err.textContent='들어갈 수 없어요 (방이 없거나 꽉 찼어요)'; };
+  const go=btn('확인',()=>{
+    const c=code.value.trim();
+    if(!c) return err.textContent='초대코드를 입력해 주세요';
+    reset(); const s=session;
+    go.disabled=true; err.textContent='방 찾는 중...';
+    let entered=false, nickUI=null;
+    const timer=setTimeout(()=>{ if(s===session&&!entered) fail(); },15000);
+    peer=newPeer();
+    peer.on('error',e=>{ if(s===session&&!entered&&e.type!=='disconnected'){ clearTimeout(timer); fail(); } });
+    peer.once('open',()=>{
+      if(s!==session) return;
+      hostConn=peer.connect(roomId(c),{reliable:true});
+      hostConn.on('data',m=>{
+        if(s!==session) return;
+        if(m.type==='info'){
+          clearTimeout(timer); entered=true;
+          if(!m.ok) return fail();
+          nicknameScreen((v,nerr,b)=>{ nickUI={nerr,b}; b.disabled=true; hostConn.send({type:'join',nick:v}); });
+        } else if(m.type==='reject'){
+          if(m.reason==='nick'&&nickUI){ nickUI.b.disabled=false; nickUI.nerr.textContent='이미 있는 닉네임이에요'; }
+          else { home(); app.append(el('p',{class:'err',textContent:'들어갈 수 없어요 (방이 꽉 찼어요)'})); }
+        } else if(m.type==='state'){
+          state=m.state; me=m.you; render();
+        }
+      });
+      hostConn.on('close',()=>{
+        if(s!==session||(state&&state.phase==='end')) return;
+        home(); app.append(el('p',{class:'err',textContent:'방장이 나가서 방이 닫혔어요'}));
+      });
+    });
+  });
+  screen(el('h1',{textContent:'방 들어가기'}),code,err,go,btn('뒤로',home,'sub'));
+}
+
+/* ---------- 화면 ---------- */
+let gameUI=null;
+function render(){
+  if(!me||!state) return;
+  if(state.phase==='lobby') return lobby();
+  if(!gameUI||!app.contains(gameUI.cake)){
+    gameUI={status:el('h2'),cake:el('div'),actions:el('div',{class:'card'}),key:''};
+    screen(gameUI.status,gameUI.cake,gameUI.actions);
+  }
+  gameUI.cake.replaceChildren(drawCake());
+  const mine=state.players.find(p=>p.id===me);
+  if(state.phase==='end'){
+    gameUI.status.textContent='게임 끝!';
+    gameUI.actions.replaceChildren(btn('🏆 랭킹',ranking),btn('🏠 홈',home,'sub'));
+    return;
+  }
+  const cur=state.players[state.turn];
+  gameUI.status.textContent=mine.out?`👀 관전 중 · ${cur.nick} 차례`:isTurn(me)?'내 차례!':`${cur.nick} 차례`;
+  const key=`${isTurn(me)}|${mine.out}`;
+  if(key===gameUI.key) return;           // 입력 중인 칸은 다시 그리지 않음
+  gameUI.key=key; formOpen=false;
+  if(mine.out) gameUI.actions.replaceChildren(el('p',{textContent:'불가능을 눌러서 관전 중이에요'}));
+  else turnButtons();
+}
+function turnButtons(){
+  const yes=btn('⭕ 가능',possibleForm), no=btn('❌ 불가능',()=>isHost?doImpossible(me):hostConn.send({type:'impossible'}),'sub');
+  yes.disabled=no.disabled=!isTurn(me);
+  gameUI.actions.replaceChildren(el('div',{class:'row'},yes,no));
+}
+function possibleForm(){
+  formOpen=true;
+  let photo='';
+  const file=el('input',{type:'file',accept:'image/*'});
+  const name=input('이름',{maxLength:20});
+  const preview=el('img',{hidden:true,alt:''}); preview.style.cssText='max-height:140px;object-fit:contain';
+  const err=errBox();
+  const send=btn('내기',()=>{
+    const v=name.value.trim();
+    if(!photo||!v) return;
+    send.disabled=true;
+    const m={type:'possible',name:v,photo};
+    isHost?doPossible(me,m):hostConn.send(m);
+  });
+  const check=()=>send.disabled=!(photo&&name.value.trim());
+  check(); name.oninput=check;
+  file.onchange=async()=>{
+    photo=''; check(); err.textContent='';
+    if(!file.files[0]) return;
+    try{ photo=await shrink(file.files[0]); preview.src=photo; preview.hidden=false; }
+    catch(e){ err.textContent='이 사진은 못 읽어요. 다른 사진을 골라 주세요'; }
+    check();
+  };
+  gameUI.actions.replaceChildren(file,preview,name,err,send,btn('취소',turnButtons,'sub'));
+}
+function shrink(f){
+  return new Promise((ok,no)=>{
+    const img=new Image(), url=URL.createObjectURL(f);
+    img.onload=()=>{
+      const k=Math.min(1,360/Math.max(img.width,img.height));
+      const c=el('canvas',{width:Math.round(img.width*k),height:Math.round(img.height*k)});
+      const g=c.getContext('2d'); g.fillStyle='#fff'; g.fillRect(0,0,c.width,c.height); g.drawImage(img,0,0,c.width,c.height);
+      URL.revokeObjectURL(url); ok(c.toDataURL('image/jpeg',.75));
+    };
+    img.onerror=no; img.src=url;
+  });
+}
+function lobby(){
+  gameUI=null;
+  const list=el('div',{class:'card'},...state.players.map((p,i)=>el('p',{textContent:`${i+1}. ${p.nick}${i===0?' 👑':''}${p.id===me?' (나)':''}`})));
+  const full=state.players.length===state.max;
+  let start;
+  if(isHost){
+    start=btn('게임 시작',()=>{ if(state.players.length===state.max){ state.phase='play'; state.turn=0; broadcast(); } });
+    start.disabled=!full;
+  } else start=el('p',{textContent:full?'방장이 시작하기를 기다리는 중':'친구들을 기다리는 중'});
+  screen(el('h1',{textContent:`초대코드: ${state.code}`}),el('p',{textContent:`${state.players.length} / ${state.max}명`}),list,start,
+    btn('🔗 게임 링크 복사',copyLink,'sub'),btn('나가기',home,'sub'));
+}
+
+/* ---------- 케이크 ---------- */
+// 꼬치 자리: 27개까지는 큰 사진, 그 이상은 작은 사진. 모든 기기에서 같은 자리에 그려짐
+function layout(n){
+  const big=n<=24, size=big?44:30, cols=big?6:9, rows=big?4:6, gapX=big?48:33, gapY=big?48:33;
+  const slots=[];
+  for(let r=0;r<rows;r++) for(let c=0;c<cols;c++) slots.push({x:180+(c-(cols-1)/2)*gapX, y:40+r*gapY, base:245+r*(big?13:9)});
+  const free=slots.slice();
+  return {size, spots:state.entries.map(e=>free.splice(Math.floor(e.r*free.length),1)[0])};
+}
+function svg(tag,attrs){ const e=document.createElementNS('http://www.w3.org/2000/svg',tag); for(const k in attrs) e.setAttribute(k,attrs[k]); return e; }
+function drawCake(){
+  const s=svg('svg',{viewBox:'0 0 360 400'});
+  s.append(
+    svg('ellipse',{cx:180,cy:362,rx:172,ry:30,fill:'#e9d6dc'}),
+    svg('path',{d:'M25 265 V340 A155 45 0 0 0 335 340 V265 Z',fill:'#fbefd9',stroke:'#e6d3b3','stroke-width':2}),
+    svg('ellipse',{cx:180,cy:265,rx:155,ry:45,fill:'#fffaf0',stroke:'#e6d3b3','stroke-width':2}));
+  const {size,spots}=layout(state.entries.length), h=size/2;
+  state.entries.map((e,i)=>({e,i,p:spots[i]})).sort((a,b)=>a.p.y-b.p.y).forEach(({e,i,p})=>{
+    const g=svg('g',{class:'skewer'});
+    const clip=svg('clipPath',{id:'c'+i}); clip.append(svg('circle',{cx:p.x,cy:p.y,r:h}));
+    g.append(clip,
+      svg('line',{x1:p.x,y1:p.y,x2:p.x,y2:p.base,stroke:'#b98a52','stroke-width':3,'stroke-linecap':'round'}),
+      svg('image',{href:e.photo,x:p.x-h,y:p.y-h,width:size,height:size,preserveAspectRatio:'xMidYMid slice','clip-path':`url(#c${i})`}),
+      svg('circle',{cx:p.x,cy:p.y,r:h,fill:'none',stroke:'#e85d84','stroke-width':2}));
+    g.onclick=()=>showPhoto(e);
+    s.append(g);
+  });
+  return s;
+}
+function closeModal(){ document.querySelector('.modal')?.remove(); }
+function modal(...nodes){
+  closeModal();
+  const back=btn('← 나가기',closeModal,'back');
+  document.body.append(el('div',{class:'modal'},back,el('main',{},...nodes)));
+}
+function showPhoto(e){
+  modal(el('img',{src:e.photo,alt:e.name}),el('h1',{textContent:e.name}),el('p',{textContent:`낸 사람: ${e.nick}`}));
+}
+function ranking(){
+  const rows=state.players.map(p=>({nick:p.nick,n:state.entries.filter(e=>e.by===p.id).length})).sort((a,b)=>b.n-a.n);
+  modal(el('h1',{textContent:'🏆 랭킹'}),el('div',{class:'card'},...rows.map(r=>
+    el('p',{textContent:`${1+rows.filter(o=>o.n>r.n).length}등  ${r.nick}  (${r.n}장)`}))));
+}
+home();
+</script>
+</body>
+</html>
