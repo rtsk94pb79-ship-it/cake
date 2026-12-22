@@ -23,10 +23,22 @@ svg{width:100%;height:auto}
 .modal .back{position:fixed;top:12px;left:12px;width:auto;padding:10px 14px}
 .modal main{padding-top:80px}
 .modal img{width:100%;max-height:60vh;object-fit:contain;border-radius:18px}
+#chatBtn{position:fixed;top:10px;right:10px;width:auto;padding:8px 14px;font-size:15px;z-index:7}
+#chat{position:fixed;top:58px;right:10px;width:min(300px,calc(100vw - 20px));z-index:7;box-shadow:0 6px 24px #0003;text-align:left}
+#chatLog{height:min(240px,35vh);overflow-y:auto;font-size:15px;overflow-wrap:anywhere;display:flex;flex-direction:column;gap:6px}
+#chat input,#chat button{font-size:16px;padding:10px}
+#chat button{width:auto;white-space:nowrap}
+[hidden]{display:none!important}
+#app{padding-top:56px}
 </style>
 </head>
 <body>
 <main id="app"></main>
+<button id="chatBtn" type="button" hidden>💬 채팅</button>
+<div id="chat" class="card" hidden>
+  <div id="chatLog"></div>
+  <form id="chatForm" class="row"><input id="chatInput" placeholder="메시지" maxlength="100" autocomplete="off"><button>보내기</button></form>
+</div>
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
 const app=document.getElementById('app');
@@ -49,7 +61,7 @@ const roomId=code=>PREFIX+[...new TextEncoder().encode(code.normalize('NFC').toL
 function reset(){
   session++;
   if(peer) peer.destroy();
-  peer=null; hostConn=null; conns=new Map(); state=null; me=null; isHost=false; formOpen=false;
+  resetChat(); peer=null; hostConn=null; conns=new Map(); state=null; me=null; isHost=false; formOpen=false;
 }
 function newPeer(id){
   const p=id?new Peer(id):new Peer();
@@ -125,8 +137,10 @@ function hostAccept(conn){
       conns.set(conn.peer,conn);
       state.players.push({id:conn.peer,nick,out:false});
       broadcast();
+      conn.send({type:'log',log});
     } else if(player&&m.type==='possible') doPossible(conn.peer,m);
     else if(player&&m.type==='impossible') doImpossible(conn.peer);
+    else if(player&&m.type==='chat') hostChat(player.nick,m.text);
   });
   conn.on('close',()=>{
     if(!state||!conns.has(conn.peer)) return;
@@ -189,7 +203,9 @@ function joinScreen(){
         } else if(m.type==='reject'){
           if(m.reason==='nick'&&nickUI){ nickUI.b.disabled=false; nickUI.nerr.textContent='이미 있는 닉네임이에요'; }
           else { home(); app.append(el('p',{class:'err',textContent:'들어갈 수 없어요 (방이 꽉 찼어요)'})); }
-        } else if(m.type==='state'){
+        } else if(m.type==='chat') addChat(m.m);
+        else if(m.type==='log') m.log.forEach(addChat);
+        else if(m.type==='state'){
           state=m.state; me=m.you; render();
         }
       });
@@ -203,9 +219,36 @@ function joinScreen(){
 }
 
 /* ---------- 화면 ---------- */
+const chatBtn=document.getElementById('chatBtn'), chatBox=document.getElementById('chat'), chatLog=document.getElementById('chatLog'), chatInput=document.getElementById('chatInput');
+let log=[], unread=0;
+const chatLabel=()=>chatBtn.textContent=unread?`💬 채팅 (${unread})`:'💬 채팅';
+function addChat(m){
+  log.push(m); if(log.length>100) log.shift();
+  const line=el('p',{},el('b',{textContent:m.nick+': '}),String(m.text));
+  chatLog.append(line); if(chatLog.children.length>100) chatLog.firstChild.remove();
+  chatLog.scrollTop=chatLog.scrollHeight;
+  if(chatBox.hidden){ unread++; chatLabel(); }
+}
+function hostChat(nick,text){
+  const t=String(text||'').trim().slice(0,100); if(!t) return;
+  const m={nick,text:t};
+  for(const c of conns.values()) if(c.open) c.send({type:'chat',m});
+  addChat(m);
+}
+function resetChat(){ log=[]; unread=0; chatLog.replaceChildren(); chatInput.value=''; chatBtn.hidden=chatBox.hidden=true; chatLabel(); }
+chatBtn.onclick=()=>{ chatBox.hidden=!chatBox.hidden; unread=0; chatLabel(); chatLog.scrollTop=chatLog.scrollHeight; };
+document.getElementById('chatForm').onsubmit=e=>{
+  e.preventDefault();
+  const t=chatInput.value.trim(); if(!t||!state) return;
+  if(isHost) hostChat(state.players.find(p=>p.id===me).nick,t);
+  else if(hostConn&&hostConn.open) hostConn.send({type:'chat',text:t});
+  else return;
+  chatInput.value='';
+};
 let gameUI=null;
 function render(){
   if(!me||!state) return;
+  chatBtn.hidden=false;
   if(state.phase==='lobby') return lobby();
   if(!gameUI||!app.contains(gameUI.cake)){
     gameUI={status:el('h2'),cake:el('div'),actions:el('div',{class:'card'}),key:''};
